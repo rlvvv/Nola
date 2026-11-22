@@ -91,6 +91,7 @@ private struct AICompanionScreen: View {
     private var moments: FetchedResults<MemorableMoment>
     @StateObject private var chat = NolaChatStore()
     @State private var draft = ""
+    @AppStorage("nola.ai.thinkingEffort") private var thinkingEffort = "medium"
     @State private var showingConnectionSettings = false
     @State private var showingHistory = false
 
@@ -237,26 +238,50 @@ private struct AICompanionScreen: View {
                     .padding(.bottom, 7)
                 }
 
-                HStack(spacing: 10) {
-                    TextField("Message...", text: $draft)
-                        .font(.system(size: 16))
-                        .foregroundColor(NolaTheme.text)
-                        .padding(.leading, 17)
-                        .padding(.vertical, 14)
-                        .disabled(!chat.canSendMessage)
-                    Button { sendDraft() } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(.white)
-                            .frame(width: 38, height: 38)
-                            .background(NolaTheme.accentStrong, in: Circle())
+                VStack(spacing: 8) {
+                    HStack(spacing: 10) {
+                        TextField("Message...", text: $draft)
+                            .font(.system(size: 16))
+                            .foregroundColor(NolaTheme.text)
+                            .padding(.leading, 5)
+                            .padding(.vertical, 8)
+                            .disabled(!chat.canSendMessage)
+                        Button { sendDraft() } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 38, height: 38)
+                                .background(NolaTheme.accentStrong, in: Circle())
+                        }
+                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chat.canSendMessage)
+                        .opacity(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chat.canSendMessage ? 0.45 : 1)
                     }
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chat.canSendMessage)
-                    .opacity(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chat.canSendMessage ? 0.45 : 1)
-                    .padding(.trailing, 7)
+                    HStack {
+                        Menu {
+                            Button("None") { thinkingEffort = "none" }
+                            Button("Low") { thinkingEffort = "low" }
+                            Button("Medium") { thinkingEffort = "medium" }
+                            Button("Max") { thinkingEffort = "max" }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "brain")
+                                Text("Thinking · \(thinkingEffort.capitalized)")
+                                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                            }
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(NolaTheme.secondaryText)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .background(.thinMaterial, in: Capsule())
+                            .overlay(Capsule().stroke(NolaTheme.cardBorder.opacity(0.65), lineWidth: 1))
+                        }
+                        Spacer()
+                    }
+                    .padding(.leading, 2)
                 }
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().stroke(NolaTheme.cardBorder.opacity(0.8), lineWidth: 1))
+                .padding(12)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 25, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 25, style: .continuous).stroke(NolaTheme.cardBorder.opacity(0.85), lineWidth: 1))
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
                 .padding(.bottom, 12)
@@ -864,7 +889,8 @@ private final class NolaChatStore: ObservableObject {
                     messages: requestMessages,
                     context: extraContext,
                     openingQuestion: openingQuestion,
-                    remainingQuestions: max(0, limitAtRequest - countAtRequest)
+                    remainingQuestions: max(0, limitAtRequest - countAtRequest),
+                    thinkingEffort: UserDefaults.standard.string(forKey: "nola.ai.thinkingEffort") ?? "medium"
                 )
                 await MainActor.run {
                     self.messages.append(NolaChatMessage(role: .assistant, content: reply))
@@ -906,7 +932,8 @@ private final class NolaChatStore: ObservableObject {
                     apiKey: key,
                     model: selectedModel,
                     messages: requestMessages,
-                    questionLimit: limitAtRequest
+                    questionLimit: limitAtRequest,
+                    thinkingEffort: UserDefaults.standard.string(forKey: "nola.ai.thinkingEffort") ?? "medium"
                 )
                 await MainActor.run {
                     self.messages.append(NolaChatMessage(role: .assistant, content: reply))
@@ -1162,35 +1189,35 @@ private struct ChatTranscriptScreen: View {
 private enum VeniceClient {
     private static let baseURL = URL(string: "https://api.venice.ai/api/v1")!
     static let defaultChatModel = "e2ee-deepseek-v4-1-flash-1017-abliterated"
-    static let defaultInsightsModel = "claude-opus-5-5"
+    static let defaultInsightsModel = "claude-sonnet-5-5"
 
-    static func reply(apiKey: String, model: String, messages: [NolaChatMessage], context: String, openingQuestion: Bool, remainingQuestions: Int) async throws -> String {
+    static func reply(apiKey: String, model: String, messages: [NolaChatMessage], context: String, openingQuestion: Bool, remainingQuestions: Int, thinkingEffort: String) async throws -> String {
         var apiMessages: [[String: String]] = [["role": "system", "content": systemPrompt(remainingQuestions: remainingQuestions)]]
         if openingQuestion {
             apiMessages.append(["role": "user", "content": openingQuestionPrompt(context: context)])
         } else {
             apiMessages += messages.map { ["role": $0.role.rawValue, "content": $0.content] }
         }
-        let primary = requestBody(model: model, messages: apiMessages, maxTokens: 1200, stripThinking: true, disableThinking: false)
+        let primary = requestBody(model: model, messages: apiMessages, maxTokens: 1200, stripThinking: true, disableThinking: false, reasoningEffort: thinkingEffort)
         let object = try await complete(apiKey: apiKey, body: primary)
         if let content = content(from: object) { return content }
 
         // Reasoning models sometimes return an empty content block. Retry once
         // with thinking disabled so the user never has to send a second message.
-        let fallback = requestBody(model: model, messages: apiMessages, maxTokens: 1200, stripThinking: true, disableThinking: true)
+        let fallback = requestBody(model: model, messages: apiMessages, maxTokens: 1200, stripThinking: true, disableThinking: true, reasoningEffort: thinkingEffort)
         let fallbackObject = try await complete(apiKey: apiKey, body: fallback)
         if let content = content(from: fallbackObject) { return content }
         throw VeniceError.invalidResponse
     }
 
-    static func closing(apiKey: String, model: String, messages: [NolaChatMessage], questionLimit: Int) async throws -> String {
+    static func closing(apiKey: String, model: String, messages: [NolaChatMessage], questionLimit: Int, thinkingEffort: String) async throws -> String {
         var apiMessages: [[String: String]] = [["role": "system", "content": closingPrompt(questionLimit: questionLimit)]]
         apiMessages += messages.map { ["role": $0.role.rawValue, "content": $0.content] }
-        let primary = requestBody(model: model, messages: apiMessages, maxTokens: 800, stripThinking: true, disableThinking: false)
+        let primary = requestBody(model: model, messages: apiMessages, maxTokens: 800, stripThinking: true, disableThinking: false, reasoningEffort: thinkingEffort)
         let object = try await complete(apiKey: apiKey, body: primary)
         if let content = content(from: object) { return content }
 
-        let fallback = requestBody(model: model, messages: apiMessages, maxTokens: 800, stripThinking: true, disableThinking: true)
+        let fallback = requestBody(model: model, messages: apiMessages, maxTokens: 800, stripThinking: true, disableThinking: true, reasoningEffort: thinkingEffort)
         let fallbackObject = try await complete(apiKey: apiKey, body: fallback)
         if let content = content(from: fallbackObject) { return content }
         throw VeniceError.invalidResponse
@@ -1204,7 +1231,7 @@ private enum VeniceClient {
             ["role": "system", "content": prompt],
             ["role": "user", "content": context]
         ]
-        let body = requestBody(model: defaultInsightsModel, messages: messages, maxTokens: 4096, stripThinking: true, disableThinking: false)
+        let body = requestBody(model: defaultInsightsModel, messages: messages, maxTokens: 4096, stripThinking: true, disableThinking: false, reasoningEffort: "medium")
         let object = try await complete(apiKey: apiKey, body: body)
         guard let content = content(from: object) else { throw VeniceError.invalidResponse }
         return content
@@ -1229,18 +1256,27 @@ private enum VeniceClient {
         return "Connected. Venice accepted your API key."
     }
 
-    private static func requestBody(model: String, messages: [[String: String]], maxTokens: Int, stripThinking: Bool, disableThinking: Bool) -> [String: Any] {
-        [
+    private static func requestBody(model: String, messages: [[String: String]], maxTokens: Int, stripThinking: Bool, disableThinking: Bool, reasoningEffort: String? = nil) -> [String: Any] {
+        var parameters: [String: Any] = ["strip_thinking_response": stripThinking]
+        // Claude Sonnet 5.5 uses reasoning_effort and rejects legacy thinking
+        // switches and sampling parameters such as temperature.
+        if !model.contains("claude-sonnet-5-5") {
+            parameters["disable_thinking"] = disableThinking
+        }
+        var body: [String: Any] = [
             "model": model,
             "messages": messages,
-            "temperature": 0.7,
             "max_tokens": maxTokens,
             "max_completion_tokens": maxTokens,
-            "venice_parameters": [
-                "strip_thinking_response": stripThinking,
-                "disable_thinking": disableThinking
-            ]
+            "venice_parameters": parameters
         ]
+        if !model.contains("claude-sonnet-5-5") {
+            body["temperature"] = 0.7
+        }
+        if let reasoningEffort {
+            body["reasoning_effort"] = reasoningEffort
+        }
+        return body
     }
 
     private static func complete(apiKey: String, body: [String: Any]) async throws -> [String: Any] {
@@ -1440,13 +1476,13 @@ private struct VeniceSettingsScreen: View {
                         Text("DeepSeek V4.1 Flash 1017").tag("deepseek-v4-1-flash-1017")
                         Text("DeepSeek V4.1 Flash").tag("deepseek-v4-1-flash")
                     }
-                    Text("Insights & Recommendations use Claude Opus 5.5.")
+                    Text("Insights & Recommendations use Claude Sonnet 5.5.")
                         .font(.system(size: 13))
                         .foregroundColor(NolaTheme.secondaryText)
                 }
 
                 Section(header: Text("Privacy")) {
-                    Text("Your API key is stored in iOS Keychain. When you chat, the conversation is sent to Venice. When you explicitly request AI insights, selected journal, mood, and moment records are sent to Claude Opus 5.5 through Venice. Claude Opus 5.5 is listed as anonymized, not private. Do not send anything you are not comfortable sharing with the provider.")
+                    Text("Your API key is stored in iOS Keychain. When you chat, the conversation is sent to Venice. When you explicitly request AI insights, selected journal, mood, and moment records are sent to Claude Sonnet 5.5 through Venice. Claude Sonnet 5.5 is listed as anonymized, not private. Do not send anything you are not comfortable sharing with the provider.")
                         .font(.system(size: 13))
                         .foregroundColor(NolaTheme.secondaryText)
                 }
@@ -1502,20 +1538,168 @@ private struct VeniceSettingsScreen: View {
 }
 
 private struct InsightsScreen: View {
+    @FetchRequest(fetchRequest: JournalEntry.sortedFetchRequest())
+    private var entries: FetchedResults<JournalEntry>
+    @FetchRequest(fetchRequest: MoodEntry.sortedFetchRequest())
+    private var moods: FetchedResults<MoodEntry>
+    @FetchRequest(fetchRequest: MemorableMoment.sortedFetchRequest())
+    private var moments: FetchedResults<MemorableMoment>
+
+    @AppStorage("nola.ai.insights.result") private var savedResult = ""
+    @AppStorage("nola.ai.insights.generatedAt") private var generatedTimestamp = 0.0
+    @State private var isGenerating = false
+    @State private var errorMessage: String?
+    @State private var showingConnectionSettings = false
+
+    private var hasSourceData: Bool { !entries.isEmpty || !moods.isEmpty || !moments.isEmpty }
+
     var body: some View {
         NavigationView {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Insights")
-                    .font(.system(size: 34, weight: .bold, design: .default))
-                    .foregroundColor(NolaTheme.text)
-                Spacer()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("Insights & Recommendations")
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundColor(NolaTheme.text)
+                    Text("A thoughtful look at what you’ve recorded — grounded in your own journal, moods, and memorable moments.")
+                        .font(.system(size: 15))
+                        .foregroundColor(NolaTheme.secondaryText)
+
+                    HStack(spacing: 12) {
+                        sourceCount(entries.count, label: "Entries")
+                        sourceCount(moods.count, label: "Moods")
+                        sourceCount(moments.count, label: "Moments")
+                    }
+
+                    Button(action: generateInsights) {
+                        HStack(spacing: 9) {
+                            if isGenerating { ProgressView().tint(.white) }
+                            else { Image(systemName: "sparkles") }
+                            Text(isGenerating ? "Analyzing your journal…" : (savedResult.isEmpty ? "Generate insights" : "Refresh insights"))
+                                .font(.system(size: 15, weight: .semibold))
+                        }
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .background(NolaTheme.accentStrong, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .disabled(isGenerating || !hasSourceData)
+                    .opacity(isGenerating || !hasSourceData ? 0.55 : 1)
+
+                    if !hasSourceData {
+                        Text("Add a journal entry, mood check-in, or memorable moment first. Nola needs real records to find anything meaningful.")
+                            .font(.system(size: 14))
+                            .foregroundColor(NolaTheme.secondaryText)
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(NolaTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    } else if !savedResult.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                Text("Your latest insights")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundColor(NolaTheme.text)
+                                Spacer()
+                                if generatedTimestamp > 0 {
+                                    Text(Date(timeIntervalSince1970: generatedTimestamp).formatted(date: .abbreviated, time: .shortened))
+                                        .font(.system(size: 11))
+                                        .foregroundColor(NolaTheme.secondaryText)
+                                }
+                            }
+                            Text(savedResult)
+                                .font(.system(size: 15))
+                                .foregroundColor(NolaTheme.text)
+                                .lineSpacing(5)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(NolaTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(NolaTheme.cardBorder, lineWidth: 1))
+                    } else {
+                        Text("Your first analysis will appear here. It won’t invent patterns when there isn’t enough information.")
+                            .font(.system(size: 14))
+                            .foregroundColor(NolaTheme.secondaryText)
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(NolaTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    }
+
+                    Text("Nola analyzes your latest 30 journal entries, 60 mood check-ins, and 30 memorable moments. Nothing is sent until you request an analysis.")
+                        .font(.system(size: 12))
+                        .foregroundColor(NolaTheme.secondaryText)
+                }
+                .padding(22)
             }
-            .padding(22)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(NolaTheme.background.ignoresSafeArea())
             .navigationBarHidden(true)
+            .sheet(isPresented: $showingConnectionSettings) { VeniceSettingsScreen() }
+            .alert("Couldn’t generate insights", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) { }
+            } message: {
+                Text(errorMessage ?? "")
+            }
         }
         .navigationViewStyle(.stack)
+    }
+
+    private func sourceCount(_ count: Int, label: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("\(count)")
+                .font(.system(size: 20, weight: .semibold, design: .rounded))
+                .foregroundColor(NolaTheme.text)
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundColor(NolaTheme.secondaryText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(NolaTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func generateInsights() {
+        guard let key = VeniceKeychain.apiKey, !key.isEmpty else {
+            showingConnectionSettings = true
+            return
+        }
+        let context = insightsContext
+        guard !context.isEmpty else { return }
+        isGenerating = true
+        Task {
+            do {
+                let result = try await VeniceClient.generateInsights(apiKey: key, context: context)
+                await MainActor.run {
+                    savedResult = result
+                    generatedTimestamp = Date().timeIntervalSince1970
+                    isGenerating = false
+                }
+            } catch {
+                await MainActor.run {
+                    errorMessage = error.localizedDescription
+                    isGenerating = false
+                }
+            }
+        }
+    }
+
+    private var insightsContext: String {
+        let journal = entries.prefix(30).map {
+            "Journal [\($0.safeCreatedAt.formatted(date: .abbreviated, time: .omitted))] \($0.safeTitle): \(String($0.safeContent.prefix(1400)))"
+        }
+        let mood = moods.prefix(60).map {
+            "Mood [\($0.safeDate.formatted(date: .abbreviated, time: .omitted))]: \($0.safeMood); \(String($0.safeNote.prefix(300)))"
+        }
+        let moment = moments.prefix(30).map {
+            "Moment [\($0.safeDate.formatted(date: .abbreviated, time: .omitted))] \($0.safeTitle): \(String($0.safeContent.prefix(700)))"
+        }
+        let sections = [
+            "JOURNAL ENTRIES (newest first):\n" + journal.joined(separator: "\n"),
+            "MOOD CHECK-INS (newest first):\n" + mood.joined(separator: "\n"),
+            "MEMORABLE MOMENTS (newest first):\n" + moment.joined(separator: "\n")
+        ].filter { !$0.hasSuffix(":\n") }
+        return sections.joined(separator: "\n\n")
     }
 }
 private struct ProgressScreen: View {
