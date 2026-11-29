@@ -46,8 +46,7 @@ jobs:
           zip -qry Nola-unsigned.ipa Payload
           ls -la
 
-      - name: Upload .ipa artifact (beta)
-        if: github.ref == 'refs/heads/development'
+      - name: Upload .ipa artifact
         uses: actions/upload-artifact@v4
         with:
           name: Nola-beta-ipa
