@@ -2,7 +2,7 @@ name: Build Nola (iOS)
 
 on:
   push:
-    branches: [development, main, sidestore]
+    branches: ["**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
